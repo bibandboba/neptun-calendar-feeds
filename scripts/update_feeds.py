@@ -6,6 +6,8 @@ import os
 import re
 import shutil
 import ssl
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -84,12 +86,27 @@ def fetch_source() -> str:
     # The Neptun endpoint currently serves a valid feed with an incomplete
     # certificate chain. GitHub's runner can reach it only with this flag.
     context = ssl._create_unverified_context()
-    with urllib.request.urlopen(request, timeout=120, context=context) as response:
-        body = response.read().decode("utf-8-sig")
+    last_error: Exception | None = None
+    for attempt in range(1, 4):
+        try:
+            with urllib.request.urlopen(request, timeout=120, context=context) as response:
+                body = response.read().decode("utf-8-sig")
+            if "BEGIN:VCALENDAR" not in body or "END:VCALENDAR" not in body:
+                raise RuntimeError("Neptun response is not an iCalendar feed")
+            return body
+        except (urllib.error.URLError, TimeoutError, OSError, RuntimeError) as exc:
+            last_error = exc
+            if attempt < 3:
+                delay = 5 * attempt
+                print(
+                    f"Fetch attempt {attempt}/3 failed ({type(exc).__name__}); retrying in {delay}s...",
+                    flush=True,
+                )
+                time.sleep(delay)
 
-    if "BEGIN:VCALENDAR" not in body or "END:VCALENDAR" not in body:
-        raise RuntimeError("Neptun response is not an iCalendar feed")
-    return body
+    raise RuntimeError(
+        f"Failed to fetch Neptun feed after 3 attempts ({type(last_error).__name__})"
+    )
 
 
 def get_feed_token() -> str:
